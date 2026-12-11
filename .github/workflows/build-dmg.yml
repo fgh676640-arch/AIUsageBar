@@ -1,0 +1,38 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+jobs:
+  build-dmg:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run AIUsageCore unit tests
+        run: swift test
+
+      - name: Build AIUsageBar.app and DMG
+        run: |
+          chmod +x scripts/build_app.sh scripts/build_dmg.sh scripts/generate_icon.swift
+          ./scripts/build_dmg.sh
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIUsageBar-macOS-DMG
+          path: build/AIUsageBar-*.dmg
+          if-no-files-found: error
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/AIUsageBar-*.dmg
