@@ -2,16 +2,22 @@ import SwiftUI
 import WebKit
 import AIUsageCore
 
+/// Observable state backing ProviderLoginSheetView (avoids SwiftUIMacros `@State` macro dependency in CLT-only environments).
+@MainActor
+private final class LoginWebViewState: ObservableObject {
+    @Published var currentURLString: String = ""
+    @Published var isLoadingPage: Bool = true
+    @Published var detectedLoggedIn: Bool = false
+    @Published var reloadToken: UUID = UUID()
+}
+
 /// Interactive macOS in-app browser sheet/window for signing into ChatGPT, Claude, or Gemini.
 struct ProviderLoginSheetView: View {
     let provider: AIProvider
     let onComplete: () -> Void
     let onCancel: () -> Void
 
-    @State private var currentURLString: String = ""
-    @State private var isLoadingPage: Bool = true
-    @State private var detectedLoggedIn: Bool = false
-    @State private var reloadToken: UUID = UUID()
+    @StateObject private var viewState = LoginWebViewState()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,13 +35,13 @@ struct ProviderLoginSheetView: View {
 
                 Spacer()
 
-                if isLoadingPage {
+                if viewState.isLoadingPage {
                     ProgressView()
                         .controlSize(.small)
                 }
 
                 Button {
-                    reloadToken = UUID()
+                    viewState.reloadToken = UUID()
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -59,7 +65,7 @@ struct ProviderLoginSheetView: View {
             .padding(.vertical, 10)
             .background(.bar)
 
-            if detectedLoggedIn {
+            if viewState.detectedLoggedIn {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(.green)
@@ -93,20 +99,18 @@ struct ProviderLoginSheetView: View {
 
             LoginWebViewRepresentable(
                 provider: provider,
-                reloadToken: reloadToken,
-                currentURLString: $currentURLString,
-                isLoadingPage: $isLoadingPage,
-                detectedLoggedIn: $detectedLoggedIn
+                reloadToken: viewState.reloadToken,
+                viewState: viewState
             )
         }
         .frame(minWidth: 760, minHeight: 620)
         .onAppear {
-            currentURLString = provider.loginURL.absoluteString
+            viewState.currentURLString = provider.loginURL.absoluteString
         }
     }
 
     private var currentHostDisplay: String {
-        if let url = URL(string: currentURLString), let host = url.host {
+        if let url = URL(string: viewState.currentURLString), let host = url.host {
             return host + url.path
         }
         return provider.loginURL.absoluteString
@@ -117,12 +121,10 @@ struct ProviderLoginSheetView: View {
 private struct LoginWebViewRepresentable: NSViewRepresentable {
     let provider: AIProvider
     let reloadToken: UUID
-    @Binding var currentURLString: String
-    @Binding var isLoadingPage: Bool
-    @Binding var detectedLoggedIn: Bool
+    let viewState: LoginWebViewState
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+        Coordinator(provider: provider, viewState: viewState)
     }
 
     func makeNSView(context: Context) -> WKWebView {
@@ -138,7 +140,6 @@ private struct LoginWebViewRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.parent = self
         if context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastReloadToken = reloadToken
             webView.reload()
@@ -147,34 +148,36 @@ private struct LoginWebViewRepresentable: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        var parent: LoginWebViewRepresentable
+        let provider: AIProvider
+        let viewState: LoginWebViewState
         var lastReloadToken: UUID = UUID()
 
-        init(parent: LoginWebViewRepresentable) {
-            self.parent = parent
+        init(provider: AIProvider, viewState: LoginWebViewState) {
+            self.provider = provider
+            self.viewState = viewState
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            parent.isLoadingPage = true
+            viewState.isLoadingPage = true
             if let url = webView.url?.absoluteString {
-                parent.currentURLString = url
+                viewState.currentURLString = url
             }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            parent.isLoadingPage = false
+            viewState.isLoadingPage = false
             if let url = webView.url {
-                parent.currentURLString = url.absoluteString
-                checkLoginState(url: url, webView: webView)
+                viewState.currentURLString = url.absoluteString
+                checkLoginState(url: url)
             }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            parent.isLoadingPage = false
+            viewState.isLoadingPage = false
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            parent.isLoadingPage = false
+            viewState.isLoadingPage = false
         }
 
         /// Redirects OAuth popups (e.g. "Continue with Google") into the same WebView so sign-in completes cleanly.
@@ -190,17 +193,17 @@ private struct LoginWebViewRepresentable: NSViewRepresentable {
             return nil
         }
 
-        private func checkLoginState(url: URL, webView: WKWebView) {
+        private func checkLoginState(url: URL) {
             let host = url.host?.lowercased() ?? ""
             let path = url.path.lowercased()
 
-            switch parent.provider {
+            switch provider {
             case .chatgpt:
                 if host.contains("chatgpt.com") && !path.contains("auth") && !path.contains("login") {
                     Task {
                         let hasCookies = await WebSessionStore.shared.hasSessionCookies(for: .chatgpt)
                         if hasCookies {
-                            parent.detectedLoggedIn = true
+                            viewState.detectedLoggedIn = true
                         }
                     }
                 }
@@ -209,7 +212,7 @@ private struct LoginWebViewRepresentable: NSViewRepresentable {
                     Task {
                         let hasCookies = await WebSessionStore.shared.hasSessionCookies(for: .claude)
                         if hasCookies {
-                            parent.detectedLoggedIn = true
+                            viewState.detectedLoggedIn = true
                         }
                     }
                 }
@@ -218,7 +221,7 @@ private struct LoginWebViewRepresentable: NSViewRepresentable {
                     Task {
                         let hasCookies = await WebSessionStore.shared.hasSessionCookies(for: .gemini)
                         if hasCookies {
-                            parent.detectedLoggedIn = true
+                            viewState.detectedLoggedIn = true
                         }
                     }
                 }
