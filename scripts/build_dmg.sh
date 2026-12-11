@@ -10,11 +10,13 @@ DMG_STAGING="$BUILD_DIR/dmg-staging"
 DMG_PATH="$BUILD_DIR/${APP_NAME}-${VERSION}.dmg"
 
 SKIP_APP_BUILD=false
+UNIVERSAL_FLAG=""
 for arg in "$@"; do
   case "$arg" in
     --skip-app-build) SKIP_APP_BUILD=true ;;
+    --universal) UNIVERSAL_FLAG="--universal" ;;
     *)
-      echo "사용법: $0 [--skip-app-build]"
+      echo "사용법: $0 [--skip-app-build] [--universal]"
       exit 1
       ;;
   esac
@@ -27,7 +29,11 @@ fi
 
 if [[ "$SKIP_APP_BUILD" != "true" ]]; then
   echo "==> [1/3] $APP_NAME.app 빌드 중..."
-  "$ROOT_DIR/scripts/build_app.sh"
+  if [[ -n "$UNIVERSAL_FLAG" ]]; then
+    "$ROOT_DIR/scripts/build_app.sh" "$UNIVERSAL_FLAG"
+  else
+    "$ROOT_DIR/scripts/build_app.sh"
+  fi
 fi
 
 if [[ ! -d "$APP_BUNDLE" ]]; then

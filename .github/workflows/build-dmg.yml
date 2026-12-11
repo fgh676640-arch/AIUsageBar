@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-dmg:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -22,10 +22,10 @@ jobs:
       - name: Run AIUsageCore unit tests
         run: swift test
 
-      - name: Build AIUsageBar.app and DMG
+      - name: Build Universal AIUsageBar.app and DMG (Apple Silicon + Intel)
         run: |
           chmod +x scripts/build_app.sh scripts/build_dmg.sh scripts/generate_icon.swift
-          ./scripts/build_dmg.sh
+          ./scripts/build_dmg.sh --universal
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4

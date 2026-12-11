@@ -14,14 +14,16 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 INSTALL=false
 OPEN_APP=false
 MAKE_DMG=false
+UNIVERSAL=false
 
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=true ;;
     --open) OPEN_APP=true ;;
     --dmg) MAKE_DMG=true ;;
+    --universal) UNIVERSAL=true ;;
     *)
-      echo "사용법: $0 [--install] [--open] [--dmg]"
+      echo "사용법: $0 [--install] [--open] [--dmg] [--universal]"
       exit 1
       ;;
   esac
@@ -34,9 +36,13 @@ fi
 
 echo "==> [1/4] Swift 릴리즈 빌드 실행 중..."
 cd "$ROOT_DIR"
-swift build -c release
-
-BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
+if [[ "$UNIVERSAL" == "true" ]]; then
+  swift build -c release --arch arm64 --arch x86_64
+  BIN_PATH="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/$APP_NAME"
+else
+  swift build -c release
+  BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
+fi
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "오류: 빌드된 바이너리를 찾을 수 없습니다: $BIN_PATH"
   exit 1
