@@ -41,6 +41,10 @@ struct MenuBarPopoverView: View {
             footerSection
         }
         .frame(width: 372)
+        .onAppear {
+            store.updateClockNow()
+            Task { await store.refreshIfStale(minAgeSeconds: 45) }
+        }
     }
 
     private var headerSection: some View {

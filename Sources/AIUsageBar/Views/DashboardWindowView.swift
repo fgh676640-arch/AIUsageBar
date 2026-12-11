@@ -91,6 +91,8 @@ struct DashboardWindowView: View {
         }
         .onAppear {
             WindowPolicyCoordinator.shared.windowOpened(WindowID.dashboard)
+            store.updateClockNow()
+            Task { await store.refreshIfStale(minAgeSeconds: 45) }
         }
         .onDisappear {
             WindowPolicyCoordinator.shared.windowClosed(WindowID.dashboard)

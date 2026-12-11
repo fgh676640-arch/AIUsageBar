@@ -259,6 +259,16 @@ final class WebUsageFetcher {
     private func fetchGemini() async throws -> ProviderUsageSnapshot {
         let (webView, coordinator) = getWebView(for: .gemini)
 
+        // Fast path: if already on gemini.google.com, try lightweight direct GraphQL first to avoid full SPA reload.
+        let currentHost = webView.url?.host?.lowercased() ?? ""
+        if currentHost.contains("gemini.google.com") {
+            if let directPayload = try? await fetchGeminiPersistedGraphQL(in: webView), !directPayload.isEmpty {
+                if let snapshot = try? GeminiUsageParser.parseGraphQL(rawPayloads: [directPayload]) {
+                    return snapshot
+                }
+            }
+        }
+
         // Reset captured payloads before reloading usage page.
         _ = try? await webView.evaluateJavaScript("window.__aiUsageCapturedPayloads = []; true;")
 

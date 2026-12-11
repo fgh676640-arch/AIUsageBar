@@ -106,6 +106,18 @@ final class UsageStore: ObservableObject {
 
     // MARK: - Public Actions
 
+    func updateClockNow() {
+        now = Date()
+    }
+
+    func refreshIfStale(minAgeSeconds: TimeInterval = 45) async {
+        if demoModeEnabled || isRefreshingAll { return }
+        if let last = lastGlobalRefresh, Date().timeIntervalSince(last) < minAgeSeconds {
+            return
+        }
+        await refreshAll(forceCheckSignedOut: false)
+    }
+
     func refreshAll(forceCheckSignedOut: Bool = false) async {
         if demoModeEnabled {
             applyDemoSnapshots()
