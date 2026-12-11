@@ -361,55 +361,174 @@ final class WebUsageFetcher {
 
         function isRemainingWord(str) {
             const lower = str.toLowerCase();
-            return lower.includes('remaining') || lower.includes('left') || str.includes('남음') || str.includes('잔여');
+            return (lower.includes('remaining') || lower.includes('left') || str.includes('남음') || str.includes('잔여'))
+                && !(lower.includes('used') || str.includes('사용됨'));
+        }
+
+        function isFiveHourLabel(str) {
+            const lower = str.toLowerCase();
+            return str.includes('현재 사용량') ||
+                lower.includes('current usage') ||
+                lower.includes('5-hour') ||
+                lower.includes('5 hour') ||
+                str.includes('5시간');
+        }
+
+        function isWeeklyLabel(str) {
+            const lower = str.toLowerCase();
+            return str.includes('주간 한도') ||
+                lower.includes('weekly limit') ||
+                lower.includes('weekly usage') ||
+                str.includes('일주일') ||
+                (str.includes('주간') && !str.includes('추가'));
+        }
+
+        function isResetLine(str) {
+            const lower = str.toLowerCase();
+            return str.includes('초기화') ||
+                str.includes('갱신') ||
+                lower.includes('reset') ||
+                lower.includes('refresh');
+        }
+
+        function extractFromCard(cardText) {
+            const cardLines = cardText.split('\n').map(s => s.trim()).filter(Boolean);
+            let used = null, rem = null, resetText = null;
+            for (const line of cardLines) {
+                const pct = parsePercent(line);
+                if (pct !== null && used === null && rem === null) {
+                    if (isRemainingWord(line)) rem = pct;
+                    else used = pct;
+                }
+                if (isResetLine(line) && resetText === null) {
+                    resetText = line;
+                }
+            }
+            return { used, rem, resetText };
         }
 
         let fiveHourUsed = null, fiveHourRem = null, fiveHourResetText = null;
         let weeklyUsed = null, weeklyRem = null, weeklyResetText = null;
 
-        const progressEls = Array.from(document.querySelectorAll('[role="progressbar"], progress'));
-        for (const el of progressEls) {
-            const container = el.closest('section, article, li, div') || el.parentElement;
-            const ctx = (container ? container.innerText : '') || '';
-            const valNow = parseFloat(el.getAttribute('aria-valuenow') || el.getAttribute('value') || '');
-            const pct = !isNaN(valNow) ? (valNow <= 1 && valNow > 0 ? valNow * 100 : valNow) : parsePercent(ctx);
-            const lower = ctx.toLowerCase();
+        // 1) Card-scoped DOM traversal: climb from each section title to the card containing BOTH its % and its reset time,
+        //    without swallowing the sibling section or upgrade banner.
+        const allEls = Array.from(document.querySelectorAll('h1, h2, h3, h4, p, span, div'));
+        function findSectionCard(matcher, excludeMatcher) {
+            for (const el of allEls) {
+                const ownText = (el.innerText || '').trim();
+                if (!ownText || ownText.length > 40) continue;
+                if (!matcher(ownText) || excludeMatcher(ownText)) continue;
 
-            if (pct !== null) {
-                if (lower.includes('5-hour') || lower.includes('5 hour') || ctx.includes('5시간')) {
-                    if (isRemainingWord(ctx)) fiveHourRem = pct; else fiveHourUsed = pct;
-                } else if (lower.includes('week') || ctx.includes('주간') || ctx.includes('일주일')) {
-                    if (isRemainingWord(ctx)) weeklyRem = pct; else weeklyUsed = pct;
+                let node = el;
+                let bestPartial = null;
+                for (let depth = 0; depth < 7 && node && node.parentElement; depth++) {
+                    node = node.parentElement;
+                    const txt = (node.innerText || '').trim();
+                    if (txt.length > 350 || excludeMatcher(txt) || txt.includes('업그레이드') || txt.toLowerCase().includes('upgrade')) {
+                        break;
+                    }
+                    const hasPct = parsePercent(txt) !== null;
+                    const hasReset = isResetLine(txt);
+                    if (hasPct && hasReset) {
+                        return extractFromCard(txt);
+                    }
+                    if (hasPct && !bestPartial) {
+                        bestPartial = extractFromCard(txt);
+                    }
                 }
+                if (bestPartial) return bestPartial;
+            }
+            return null;
+        }
+
+        const fiveCard = findSectionCard(isFiveHourLabel, isWeeklyLabel);
+        if (fiveCard) {
+            fiveHourUsed = fiveCard.used;
+            fiveHourRem = fiveCard.rem;
+            fiveHourResetText = fiveCard.resetText;
+        }
+
+        const weekCard = findSectionCard(isWeeklyLabel, isFiveHourLabel);
+        if (weekCard) {
+            weeklyUsed = weekCard.used;
+            weeklyRem = weekCard.rem;
+            weeklyResetText = weekCard.resetText;
+        }
+
+        // 2) Sequential line fallback if card traversal missed either section or its reset text.
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (isFiveHourLabel(line) && (fiveHourUsed === null && fiveHourRem === null || !fiveHourResetText)) {
+                const windowLines = [];
+                for (let j = i; j < Math.min(lines.length, i + 6); j++) {
+                    if (j > i && isWeeklyLabel(lines[j])) break;
+                    windowLines.push(lines[j]);
+                }
+                const parsed = extractFromCard(windowLines.join('\n'));
+                if (fiveHourUsed === null && fiveHourRem === null) {
+                    fiveHourUsed = parsed.used;
+                    fiveHourRem = parsed.rem;
+                }
+                if (!fiveHourResetText) fiveHourResetText = parsed.resetText;
+            } else if (isWeeklyLabel(line) && (weeklyUsed === null && weeklyRem === null || !weeklyResetText)) {
+                const windowLines = [];
+                for (let j = i; j < Math.min(lines.length, i + 6); j++) {
+                    if (j > i && (lines[j].includes('업그레이드') || lines[j].toLowerCase().includes('upgrade') || lines[j].includes('사용량 설정'))) break;
+                    windowLines.push(lines[j]);
+                }
+                const parsed = extractFromCard(windowLines.join('\n'));
+                if (weeklyUsed === null && weeklyRem === null) {
+                    weeklyUsed = parsed.used;
+                    weeklyRem = parsed.rem;
+                }
+                if (!weeklyResetText) weeklyResetText = parsed.resetText;
             }
         }
 
-        // Line-based scan fallback if no progressbar roles were matched.
-        for (let i = 0; i < lines.length; i++) {
-            const block = lines.slice(i, i + 4).join(' ');
-            const lower = block.toLowerCase();
-            const pct = parsePercent(block);
-
-            if ((lower.includes('5-hour') || lower.includes('5 hour') || block.includes('5시간')) && fiveHourUsed === null && fiveHourRem === null && pct !== null) {
-                if (isRemainingWord(block)) fiveHourRem = pct; else fiveHourUsed = pct;
-            }
-            if ((lower.includes('week') || block.includes('주간') || block.includes('일주일')) && weeklyUsed === null && weeklyRem === null && pct !== null) {
-                if (isRemainingWord(block)) weeklyRem = pct; else weeklyUsed = pct;
-            }
-
-            if ((lower.includes('reset') || lower.includes('refresh') || block.includes('초기화') || block.includes('갱신'))) {
-                if (fiveHourResetText === null && (lower.includes('5') || i < lines.length / 2)) {
-                    fiveHourResetText = lines[i];
-                } else if (weeklyResetText === null) {
-                    weeklyResetText = lines[i];
-                }
-            }
+        // 3) Plan tier detection ONLY from the page header badge ("사용량 한도 [PRO]" / "Usage limits [PRO]"),
+        //    strictly ignoring upgrade promo banners like "AI Ultra(으)로 사용량 5배 늘리기".
+        function isPromoText(s) {
+            const lower = s.toLowerCase();
+            return s.includes('업그레이드') || s.includes('늘리기') || s.includes('₩') || s.includes('$') || lower.includes('upgrade');
         }
 
         let planName = null;
-        if (bodyText.includes('AI Ultra')) planName = 'AI Ultra';
-        else if (bodyText.includes('AI Pro')) planName = 'AI Pro';
-        else if (bodyText.includes('AI Plus')) planName = 'AI Plus';
+        for (let i = 0; i < Math.min(lines.length, 6); i++) {
+            const line = lines[i];
+            if (isPromoText(line)) continue;
+            if (/^(AI\s*)?ULTRA$/i.test(line) || /사용량\s*한도\s*(AI\s*)?ULTRA\b/i.test(line) || /usage\s*limits?\s*(AI\s*)?ULTRA\b/i.test(line)) {
+                planName = 'AI Ultra';
+                break;
+            }
+            if (/^(AI\s*)?PRO$/i.test(line) || /사용량\s*한도\s*(AI\s*)?PRO\b/i.test(line) || /usage\s*limits?\s*(AI\s*)?PRO\b/i.test(line)) {
+                planName = 'AI Pro';
+                break;
+            }
+            if (/^(AI\s*)?PLUS$/i.test(line) || /사용량\s*한도\s*(AI\s*)?PLUS\b/i.test(line) || /usage\s*limits?\s*(AI\s*)?PLUS\b/i.test(line)) {
+                planName = 'AI Plus';
+                break;
+            }
+        }
+
+        // Secondary header DOM check if the badge is in a sibling element of the H1/heading.
+        if (!planName) {
+            const heading = allEls.find(el => {
+                const t = (el.innerText || '').trim();
+                return t === '사용량 한도' || t.toLowerCase() === 'usage limits' || t.toLowerCase() === 'usage';
+            });
+            if (heading) {
+                const candidates = [
+                    heading.nextElementSibling ? (heading.nextElementSibling.innerText || '').trim() : '',
+                    heading.parentElement ? (heading.parentElement.innerText || '').trim() : ''
+                ];
+                for (const headerText of candidates) {
+                    if (!headerText || headerText.length > 60 || isPromoText(headerText)) continue;
+                    if (/\bULTRA\b/i.test(headerText)) { planName = 'AI Ultra'; break; }
+                    if (/\bPRO\b/i.test(headerText)) { planName = 'AI Pro'; break; }
+                    if (/\bPLUS\b/i.test(headerText)) { planName = 'AI Plus'; break; }
+                }
+            }
+        }
 
         return JSON.stringify({
             fiveHourUsedPercent: fiveHourUsed,

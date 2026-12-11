@@ -128,11 +128,16 @@ public enum GeminiUsageParser {
         let weeklyUsed: Double? = payload.weeklyUsedPercent
             ?? payload.weeklyRemainingPercent.map { max(0, min(100, 100 - $0)) }
 
+        let fiveHourResetAt = ResetTimeFormatter.parseFlexibleDate(from: payload.fiveHourResetISO)
+            ?? payload.fiveHourResetText.flatMap { parseNaturalResetDate($0, now: now) }
+        let weeklyResetAt = ResetTimeFormatter.parseFlexibleDate(from: payload.weeklyResetISO)
+            ?? payload.weeklyResetText.flatMap { parseNaturalResetDate($0, now: now) }
+
         let fiveHour: QuotaWindow? = fiveHourUsed.map { used in
             QuotaWindow(
                 kind: .fiveHour,
                 usedPercent: used,
-                resetAt: ResetTimeFormatter.parseFlexibleDate(from: payload.fiveHourResetISO),
+                resetAt: fiveHourResetAt,
                 windowSeconds: 18_000
             )
         }
@@ -141,7 +146,7 @@ public enum GeminiUsageParser {
             QuotaWindow(
                 kind: .weekly,
                 usedPercent: used,
-                resetAt: ResetTimeFormatter.parseFlexibleDate(from: payload.weeklyResetISO),
+                resetAt: weeklyResetAt,
                 windowSeconds: 604_800
             )
         }
@@ -158,9 +163,11 @@ public enum GeminiUsageParser {
             noteParts.append("주간: \(text)")
         }
 
+        let normalizedPlan = payload.planName.map(formatTierName)
+
         return ProviderUsageSnapshot(
             provider: .gemini,
-            planName: payload.planName,
+            planName: normalizedPlan,
             accountEmail: payload.accountEmail,
             fiveHour: fiveHour,
             weekly: weekly,
@@ -169,6 +176,187 @@ public enum GeminiUsageParser {
             fetchedAt: now,
             sourceDescription: "gemini.google.com/usage"
         )
+    }
+
+    /// Parses natural Korean or English reset descriptions from `gemini.google.com/usage`,
+    /// such as "오전 4:49에 초기화", "12월 15일 오후 5:49에 초기화", "Resets at 4:49 AM", or "Resets Dec 15, 5:49 PM".
+    public static func parseNaturalResetDate(
+        _ rawText: String,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        timeZone: TimeZone = .current
+    ) -> Date? {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+
+        if let iso = ResetTimeFormatter.parseFlexibleDate(from: text) {
+            return iso
+        }
+
+        var cal = calendar
+        cal.timeZone = timeZone
+
+        // 1) Korean full date + time: "12월 15일 오후 5:49에 초기화" or "12월 15일 17:49"
+        if let match = firstRegexMatch(
+            pattern: #"(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:\s*\([^)]+\))?\s*(오전|오후)?\s*(\d{1,2})\s*:\s*(\d{2})"#,
+            in: text
+        ) {
+            guard let month = Int(match[1]),
+                  let day = Int(match[2]),
+                  var hour = Int(match[4]),
+                  let minute = Int(match[5]) else { return nil }
+            hour = applyMeridiem(hour: hour, meridiem: match[3])
+            return buildMonthDayDate(month: month, day: day, hour: hour, minute: minute, now: now, calendar: cal)
+        }
+
+        // 2) Korean time only: "오전 4:49에 초기화" / "오후 5:49" / "오늘 오후 5:49" / "내일 오전 4:49"
+        if let match = firstRegexMatch(
+            pattern: #"(오늘|내일)?\s*(오전|오후)\s*(\d{1,2})\s*:\s*(\d{2})"#,
+            in: text
+        ) {
+            guard var hour = Int(match[3]), let minute = Int(match[4]) else { return nil }
+            hour = applyMeridiem(hour: hour, meridiem: match[2])
+            let dayHint = match[1]
+            return buildTimeOnlyDate(hour: hour, minute: minute, forceTomorrow: dayHint == "내일", now: now, calendar: cal)
+        }
+
+        // 3) Korean relative duration: "2시간 15분 후", "45분 후", "3일 4시간 후"
+        if text.contains("시간") || text.contains("분") || text.contains("일") {
+            let days = firstRegexMatch(pattern: #"(\d+)\s*일"#, in: text).flatMap { Int($0[1]) } ?? 0
+            let hours = firstRegexMatch(pattern: #"(\d+)\s*시간"#, in: text).flatMap { Int($0[1]) } ?? 0
+            let mins = firstRegexMatch(pattern: #"(\d+)\s*분"#, in: text).flatMap { Int($0[1]) } ?? 0
+            if (days > 0 || hours > 0 || mins > 0) && (text.contains("후") || text.contains("뒤") || text.contains("남")) {
+                let delta = TimeInterval(days * 86_400 + hours * 3_600 + mins * 60)
+                return now.addingTimeInterval(delta)
+            }
+        }
+
+        // 4) English month + day + time: "Dec 15, 5:49 PM" / "Dec 15 at 5:49 PM"
+        if let match = firstRegexMatch(
+            pattern: #"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:,|\s+at)?\s+(\d{1,2}):(\d{2})\s*(AM|PM|am|pm)?"#,
+            in: text
+        ) {
+            if let month = monthNumber(fromEnglishAbbrev: match[1]),
+               let day = Int(match[2]),
+               var hour = Int(match[3]),
+               let minute = Int(match[4]) {
+                hour = applyMeridiem(hour: hour, meridiem: match[5])
+                return buildMonthDayDate(month: month, day: day, hour: hour, minute: minute, now: now, calendar: cal)
+            }
+        }
+
+        // 5) English time only: "4:49 AM" / "5:49 PM"
+        if let match = firstRegexMatch(
+            pattern: #"(\d{1,2}):(\d{2})\s*(AM|PM|am|pm)"#,
+            in: text
+        ) {
+            if var hour = Int(match[1]), let minute = Int(match[2]) {
+                hour = applyMeridiem(hour: hour, meridiem: match[3])
+                let forceTomorrow = text.lowercased().contains("tomorrow")
+                return buildTimeOnlyDate(hour: hour, minute: minute, forceTomorrow: forceTomorrow, now: now, calendar: cal)
+            }
+        }
+
+        // 6) Plain 24-hour clock fallback: "16:49에 초기화"
+        if let match = firstRegexMatch(pattern: #"\b([01]?\d|2[0-3]):([0-5]\d)\b"#, in: text) {
+            if let hour = Int(match[1]), let minute = Int(match[2]) {
+                return buildTimeOnlyDate(hour: hour, minute: minute, forceTomorrow: false, now: now, calendar: cal)
+            }
+        }
+
+        return nil
+    }
+
+    private static func applyMeridiem(hour: Int, meridiem: String) -> Int {
+        let m = meridiem.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if m == "오전" || m == "am" {
+            return hour == 12 ? 0 : hour
+        }
+        if m == "오후" || m == "pm" {
+            return hour < 12 ? hour + 12 : hour
+        }
+        return hour
+    }
+
+    private static func buildTimeOnlyDate(
+        hour: Int,
+        minute: Int,
+        forceTomorrow: Bool,
+        now: Date,
+        calendar: Calendar
+    ) -> Date? {
+        var comps = calendar.dateComponents([.year, .month, .day], from: now)
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = 0
+        guard var candidate = calendar.date(from: comps) else { return nil }
+        if forceTomorrow || candidate <= now {
+            if let nextDay = calendar.date(byAdding: .day, value: 1, to: candidate) {
+                candidate = nextDay
+            }
+        }
+        return candidate
+    }
+
+    private static func buildMonthDayDate(
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        now: Date,
+        calendar: Calendar
+    ) -> Date? {
+        let currentYear = calendar.component(.year, from: now)
+        var comps = DateComponents()
+        comps.year = currentYear
+        comps.month = month
+        comps.day = day
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = 0
+        guard var candidate = calendar.date(from: comps) else { return nil }
+        // Handle Dec -> Jan year rollover (e.g., now is Dec 29, reset is Jan 4).
+        if candidate < now.addingTimeInterval(-24 * 3600) {
+            comps.year = currentYear + 1
+            if let nextYear = calendar.date(from: comps) {
+                candidate = nextYear
+            }
+        }
+        return candidate
+    }
+
+    private static func monthNumber(fromEnglishAbbrev abbrev: String) -> Int? {
+        switch abbrev.prefix(3).lowercased() {
+        case "jan": return 1
+        case "feb": return 2
+        case "mar": return 3
+        case "apr": return 4
+        case "may": return 5
+        case "jun": return 6
+        case "jul": return 7
+        case "aug": return 8
+        case "sep": return 9
+        case "oct": return 10
+        case "nov": return 11
+        case "dec": return 12
+        default: return nil
+        }
+    }
+
+    private static func firstRegexMatch(pattern: String, in text: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: nsRange) else { return nil }
+        var groups: [String] = []
+        for idx in 0..<match.numberOfRanges {
+            let range = match.range(at: idx)
+            if range.location != NSNotFound, let swiftRange = Range(range, in: text) {
+                groups.append(String(text[swiftRange]))
+            } else {
+                groups.append("")
+            }
+        }
+        return groups
     }
 
     // MARK: - Private JSON Navigation Helpers

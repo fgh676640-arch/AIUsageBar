@@ -178,6 +178,50 @@ final class AIUsageCoreTests: XCTestCase {
         }
     }
 
+    func testGeminiDOMFallbackKoreanUIAndResetTimes() throws {
+        var cal = Calendar(identifier: .gregorian)
+        let kst = TimeZone(identifier: "Asia/Seoul")!
+        cal.timeZone = kst
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 1, minute: 17))!
+
+        let fiveReset = GeminiUsageParser.parseNaturalResetDate("오전 4:49에 초기화", now: now, calendar: cal, timeZone: kst)
+        XCTAssertEqual(
+            fiveReset,
+            cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 4, minute: 49))
+        )
+
+        let weekReset = GeminiUsageParser.parseNaturalResetDate("12월 15일 오후 5:49에 초기화", now: now, calendar: cal, timeZone: kst)
+        XCTAssertEqual(
+            weekReset,
+            cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 49))
+        )
+
+        let domJSON = """
+        {
+          "fiveHourUsedPercent": 0,
+          "fiveHourRemainingPercent": null,
+          "fiveHourResetText": "오전 4:49에 초기화",
+          "fiveHourResetISO": null,
+          "weeklyUsedPercent": 0,
+          "weeklyRemainingPercent": null,
+          "weeklyResetText": "12월 15일 오후 5:49에 초기화",
+          "weeklyResetISO": null,
+          "planName": "AI Pro",
+          "accountEmail": null
+        }
+        """
+
+        let snapshot = try GeminiUsageParser.parseDOMFallback(jsonData: Data(domJSON.utf8), now: now)
+        XCTAssertEqual(snapshot.planName, "AI Pro")
+        XCTAssertEqual(snapshot.fiveHour?.usedPercent, 0)
+        XCTAssertEqual(snapshot.fiveHour?.remainingPercent, 100)
+        XCTAssertNotNil(snapshot.fiveHour?.resetAt)
+        XCTAssertEqual(snapshot.weekly?.usedPercent, 0)
+        XCTAssertEqual(snapshot.weekly?.remainingPercent, 100)
+        XCTAssertNotNil(snapshot.weekly?.resetAt)
+        XCTAssertNil(snapshot.extraNote)
+    }
+
     // MARK: - Reset Time Formatter
 
     func testKoreanCountdownFormatting() {

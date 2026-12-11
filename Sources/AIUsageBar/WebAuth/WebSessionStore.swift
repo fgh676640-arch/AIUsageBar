@@ -92,6 +92,8 @@ final class WebSessionStore {
                 text.indexOf('GXU_FIVE_HOURLY') !== -1 ||
                 text.indexOf('GXU_WEEKLY') !== -1 ||
                 text.indexOf('if_can_see_usage_limits') !== -1 ||
+                text.indexOf('windowRefreshesAt') !== -1 ||
+                text.indexOf('percentageUsed') !== -1 ||
                 (url && url.indexOf('GEMINI_WEB_GRAPHQL') !== -1);
             if (looksRelevant) {
                 window.__aiUsageCapturedPayloads.push(text);
